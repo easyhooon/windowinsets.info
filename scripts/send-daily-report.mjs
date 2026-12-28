@@ -1,6 +1,6 @@
 // The isolated sender accepts data-only JSON and needs no GA4 key or dependencies.
 import { readFile } from "node:fs/promises";
-import { createDeliveryStore, deliverReport, deliveryWindowOpen } from "./report-delivery.mjs";
+import { buildDiscordReportPayload, createDeliveryStore, deliverReport, deliveryWindowOpen } from "./report-delivery.mjs";
 
 // The migration-day legacy send has no durable receipt. Avoid a second send without inventing one.
 if (!deliveryWindowOpen({ notBefore: process.env.DELIVERY_NOT_BEFORE })) {
@@ -30,11 +30,6 @@ await deliverReport({
     repository: process.env.GITHUB_REPOSITORY || "easyhooon/windowinsets.info",
     token: process.env.GITHUB_TOKEN,
   }),
-  payload: {
-    username: "WindowInsets Stats",
-    avatar_url: "https://windowinsets.info/apple-touch-icon-v2.png",
-    content: report.content,
-    allowed_mentions: { parse: [] },
-  },
+  payload: buildDiscordReportPayload(report),
 });
 if (report.partial) process.exitCode = 1;

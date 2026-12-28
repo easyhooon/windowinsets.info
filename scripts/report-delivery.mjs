@@ -103,6 +103,36 @@ export function createDeliveryStore({ repository, token, fetchImpl = fetch }) {
   };
 }
 
+// Render the prepared, data-only report as a single readable Discord card.
+export function buildDiscordReportPayload(report) {
+  const lines = report.content.split("\n");
+  const heading = lines[0].match(/^📊 \*\*(WindowInsets 일일 활동 — .+)\*\*$/);
+  const title = heading ? `📊 ${heading[1]}` : `📊 WindowInsets 일일 활동 — ${report.reportDate}`;
+  if (heading) lines.shift();
+  const last = lines.at(-1);
+  const footer = last?.match(/^_(Google Analytics .+)_$/)?.[1];
+  if (footer) lines.pop();
+  const description = lines.join("\n").trim();
+  // Discord limits each description to 4096 characters and the total embed to 6000.
+  // Fail before claiming delivery rather than posting truncated statistics.
+  if (!description || title.length > 256 || description.length > 4096
+    || (footer?.length ?? 0) > 2048
+    || title.length + description.length + (footer?.length ?? 0) > 6000) {
+    throw new Error("The daily report exceeds Discord embed limits or is empty; refusing delivery.");
+  }
+  return {
+    username: "WindowInsets Stats",
+    avatar_url: "https://windowinsets.info/apple-touch-icon-v2.png",
+    embeds: [{
+      title,
+      description,
+      color: 0x0969da,
+      ...(footer ? { footer: { text: footer } } : {}),
+    }],
+    allowed_mentions: { parse: [] },
+  };
+}
+
 export async function deliverReport({ reportDate, payload, webhookURL, runId, store, fetchImpl = fetch, log = console.log }) {
   let url;
   try { url = new URL(webhookURL); } catch { throw new Error("Invalid Discord webhook URL."); }
