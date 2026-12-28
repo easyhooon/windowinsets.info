@@ -28,6 +28,7 @@ const QUERY_FAILED = "⚠️ 조회 실패 (워크플로 로그 확인)";
 const base64url = (value) => Buffer.from(value).toString("base64url");
 // Event names and paths contain underscores that Discord would read as italics.
 const escape = (text) => text.replace(/([_*~`|\\])/g, "\\$1");
+const code = (text) => /[`\r\n]/.test(text) ? escape(text) : `\`${text}\``;
 const number = (value) => Number(value ?? 0).toLocaleString("ko-KR");
 
 async function accessToken() {
@@ -185,20 +186,21 @@ function section(title, report, format) {
 
 const content = [
   `📊 **WindowInsets 일일 활동 — ${headerDate()}**`,
+  "**요약**",
   overview(),
   stars.line,
   "",
-  section("플랫폼별 활동", reports.platforms, ({ dimensions: [category], metrics: [users, views] }) =>
+  section("📱 플랫폼별 활동", reports.platforms, ({ dimensions: [category], metrics: [users, views] }) =>
     `• ${PLATFORM_LABELS[category] ?? escape(category)}: 활성 ${number(users)}명 · 페이지 조회 ${number(views)}회`),
   "",
-  section("주요 이벤트", reports.events?.slice(0, 6), ({ dimensions: [name], metrics: [count] }) =>
-    `• ${escape(name)}: ${number(count)}건`),
+  section("📌 주요 이벤트", reports.events?.slice(0, 6), ({ dimensions: [name], metrics: [count] }) =>
+    `• ${code(name)}: ${number(count)}건`),
   "",
-  section("많이 본 기기", reports.devices, ({ dimensions: [name], metrics: [count] }) =>
+  section("📱 많이 본 기기", reports.devices, ({ dimensions: [name], metrics: [count] }) =>
     `• ${escape(name.replace(/ Window Insets.*$/, ""))}: ${number(count)}회`),
   "",
-  section("많이 본 페이지", reports.pages, ({ dimensions: [path], metrics: [count] }) =>
-    `• ${escape(path)}: ${number(count)}회`),
+  section("📄 많이 본 페이지", reports.pages, ({ dimensions: [path], metrics: [count] }) =>
+    `• ${code(path)}: ${number(count)}회`),
   "_Google Analytics 전날 집계이며 추후 보정될 수 있습니다. Stars는 조회 시점의 총개수입니다._",
 ].join("\n");
 

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createDeliveryStore, deliverReport, deliveryWindowOpen, reportDateForZone } from "../scripts/report-delivery.mjs";
+import { buildDiscordReportPayload, createDeliveryStore, deliverReport, deliveryWindowOpen, reportDateForZone } from "../scripts/report-delivery.mjs";
 
 test("the legacy-send cutover opens at KST midnight and leaves unconfigured callers unchanged", () => {
   assert.equal(deliveryWindowOpen({ now: new Date("2026-10-06T14:59:59Z"), notBefore: "2026-10-07" }), false);
@@ -21,13 +21,14 @@ const json = (status, data = {}) => new Response(JSON.stringify(data), { status 
 // Model the Contents API's optimistic concurrency, shared across independent senders.
 function server({ webhookStatus = 200, failStatusSave, initialRecord, failRead = false } = {}) {
   let revision = 0, branch = false, posts = 0, current;
-  const logs = [], requests = [];
+  const logs = [], requests = [], payloads = [];
   if (initialRecord) { branch = true; current = { record: initialRecord, sha: "initial" }; }
   const fetchImpl = async (url, options = {}) => {
     requests.push({ url, method: options.method ?? "GET" });
     const parsed = new URL(url);
     if (parsed.hostname === "discord.example.invalid") {
       posts++;
+      payloads.push(JSON.parse(options.body));
       assert.equal(parsed.searchParams.get("wait"), "true");
       assert.equal(parsed.searchParams.get("thread_id"), "123");
       return json(webhookStatus, { id: "1234567890", content: "private report" });
@@ -60,7 +61,7 @@ function server({ webhookStatus = 200, failStatusSave, initialRecord, failRead =
     store: createDeliveryStore({ repository: "owner/repo", token: "test-token", fetchImpl }),
     fetchImpl, log: message => logs.push(message), ...overrides,
   });
-  return { send, fetchImpl, logs, requests, posts: () => posts, record: () => current?.record };
+  return { send, fetchImpl, logs, requests, payloads, posts: () => posts, record: () => current?.record };
 }
 
 test("same-date repeats post once and preserve the confirmed message receipt", async () => {
@@ -179,4 +180,48 @@ test("explicit backfill date stays fixed and rejects incomplete or invalid dates
     assert.throws(() => reportDateForZone({ ...options, requestedDate }));
   }
   assert.throws(() => reportDateForZone({ now: options.now }), /time zone/);
+});
+
+test("the daily report uses one accented embed and preserves date, sections, counts and footer", async () => {
+  const content = [
+    "📊 **WindowInsets 일일 활동 — 10월 5일**",
+    "**요약**",
+    "활성 사용자 **15명** · 신규 사용자 **3명**",
+    "GitHub Stars: 총 **42개** · 전일 대비 **+2**",
+    "",
+    "**📱 플랫폼별 활동**",
+    "• 모바일: 활성 12명 · 페이지 조회 21회",
+    "",
+    "**📌 주요 이벤트**",
+    "• `device_select`: 3건",
+    "",
+    "**📱 많이 본 기기**",
+    "• Galaxy Z Fold8: 4회",
+    "",
+    "**📄 많이 본 페이지**",
+    "• `/test_page`: 2회",
+    "_Google Analytics 전날 집계이며 추후 보정될 수 있습니다. Stars는 조회 시점의 총개수입니다._",
+  ].join("\n");
+  const payload = buildDiscordReportPayload({ version: 1, reportDate, content, partial: false });
+  const serialized = JSON.parse(JSON.stringify(payload));
+  assert.equal(serialized.content, undefined);
+  assert.equal(serialized.embeds.length, 1);
+  assert.deepEqual(serialized.allowed_mentions, { parse: [] });
+  assert.equal(serialized.embeds[0].title, "📊 WindowInsets 일일 활동 — 10월 5일");
+  assert.equal(serialized.embeds[0].color, 0x0969da);
+  assert.equal(serialized.embeds[0].description, content.split("\n").slice(1, -1).join("\n"));
+  assert.equal(serialized.embeds[0].footer.text, content.split("\n").at(-1).slice(1, -1));
+  const s = server();
+  assert.equal((await s.send("1", { payload: serialized })).status, "delivered");
+  assert.equal((await s.send("2", { payload: serialized })).status, "already-delivered");
+  assert.deepEqual(s.payloads, [serialized]);
+});
+
+test("empty and oversized embeds fail before delivery; exact description limit is supported", () => {
+  const prepared = { version: 1, reportDate, partial: true };
+  assert.throws(() => buildDiscordReportPayload({ ...prepared, content: "   " }), /embed limits/);
+  assert.throws(() => buildDiscordReportPayload({ ...prepared, content: "x".repeat(4097) }), /embed limits/);
+  const payload = buildDiscordReportPayload({ ...prepared, content: "x".repeat(4096) });
+  assert.equal(payload.embeds[0].description.length, 4096);
+  assert.match(payload.embeds[0].title, /2026-10-05/);
 });

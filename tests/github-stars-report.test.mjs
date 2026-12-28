@@ -260,7 +260,10 @@ test('a report containing a masked value reaches the sender only through the loc
   assert.equal(reportOutput, undefined);
   assert.equal((await stat(join(f.dir, 'daily-report.json'))).mode & 0o777, 0o600);
   assert.ok(artifact.content.includes(maskedValue));
-  assert.equal(payload.content, artifact.content);
+  assert.equal(payload.content, undefined);
+  assert.equal(payload.embeds.length, 1);
+  assert.equal(payload.embeds[0].description, artifact.content.split('\n').slice(1, -1).join('\n'));
+  assert.equal(payload.embeds[0].footer.text, artifact.content.split('\n').at(-1).slice(1, -1));
   assert.ok(!child.stdout.includes(maskedValue) && !child.stderr.includes(maskedValue));
   assert.equal((await readFile(join(f.dir, 'github-output'), 'utf8')), 'stars_snapshot_saved=true\n');
 });
@@ -308,10 +311,14 @@ for (const starsFail of [false, true]) {
     const f = await fixture(t);
     const { child, payload, output } = await runDailyReport(f, { starsFail });
     assert.equal(child.status, 0, child.stderr);
-    assert.match(payload.content, /활성 사용자 \*\*10명\*\*/);
-    assert.match(payload.content, /플랫폼별 활동/);
-    assert.match(payload.content, starsFail ? /GitHub Stars: ⚠️ 조회 실패/ : /GitHub Stars: 총 \*\*123개\*\*/);
+    assert.match(payload.embeds[0].description, /활성 사용자 \*\*10명\*\*/);
+    assert.match(payload.embeds[0].description, /플랫폼별 활동/);
+    assert.match(payload.embeds[0].description, starsFail ? /GitHub Stars: ⚠️ 조회 실패/ : /GitHub Stars: 총 \*\*123개\*\*/);
     assert.equal(payload.username, 'WindowInsets Stats');
+    assert.equal(payload.embeds.length, 1);
+    assert.equal(payload.embeds[0].color, 0x0969da);
+    assert.match(payload.embeds[0].title, /^📊 WindowInsets 일일 활동 — /);
+    assert.match(payload.embeds[0].description, /`device_select`: 10건/);
     assert.deepEqual(payload.allowed_mentions, { parse: [] });
     assert.equal(output, starsFail ? '' : 'stars_snapshot_saved=true\n');
     assert.ok(!child.stdout.includes('secret') && !child.stderr.includes('secret'));
@@ -324,14 +331,14 @@ test('failed Discord delivery and its retry retain the cached previous-day basel
   const failed = await runDailyReport(f, { total: 123, discordFail: true });
   assert.notEqual(failed.child.status, 0);
   assert.match(failed.child.stderr, /Discord webhook rejected daily report: HTTP 429/);
-  assert.match(failed.payload.content, /전일 대비 \*\*\+7\*\*/);
+  assert.match(failed.payload.embeds[0].description, /전일 대비 \*\*\+7\*\*/);
   assert.equal(failed.output, 'stars_snapshot_saved=true\n');
   assert.deepEqual((await f.state()).snapshots, { [yesterday]: 116, [today]: 123 });
 
   const retried = await runDailyReport(f, { total: 124 });
   assert.equal(retried.child.status, 0, retried.child.stderr);
-  assert.match(retried.payload.content, /전일 대비 \*\*\+8\*\*/);
-  assert.match(retried.payload.content, /활성 사용자 \*\*10명\*\*/);
+  assert.match(retried.payload.embeds[0].description, /전일 대비 \*\*\+8\*\*/);
+  assert.match(retried.payload.embeds[0].description, /활성 사용자 \*\*10명\*\*/);
   assert.equal(retried.output, 'stars_snapshot_saved=true\n');
   assert.deepEqual((await f.state()).snapshots, { [yesterday]: 116, [today]: 124 });
 });
@@ -341,9 +348,28 @@ test('a real entry-point rerun skips a delivered date even when the first run fa
   const first = await runDailyReport(f, { supportFail: true });
   assert.notEqual(first.child.status, 0);
   assert.match(first.child.stdout, /Discord confirmed daily report/);
-  assert.match(first.payload.content, /조회 실패/);
+  assert.match(first.payload.embeds[0].description, /조회 실패/);
   const second = await runDailyReport(f);
   assert.equal(second.child.status, 0, second.child.stderr);
   assert.match(second.child.stdout, /Skipped already delivered daily report/);
   assert.ok(!second.child.stdout.includes('Discord confirmed'));
+});
+
+test('real prepare-to-send entry points keep underscores visible in event and page names', async t => {
+  const f = await fixture(t);
+  const { child, payload } = await runDailyReport(f, { maskedValue: '/test_page' });
+  assert.equal(child.status, 0, child.stderr);
+  assert.ok(payload.embeds[0].description.includes('`device_select`: 10건'));
+  assert.ok(payload.embeds[0].description.includes('`/test_page`: 10회'));
+});
+
+test('oversized report fails before obtaining a durable claim or posting', async t => {
+  const f = await fixture(t);
+  const { child, payload } = await runDailyReport(f, {
+    artifactOverride: { version: 1, reportDate: '2026-10-05', content: 'x'.repeat(4097), partial: false },
+  });
+  assert.notEqual(child.status, 0);
+  assert.match(child.stderr, /Discord embed limits/);
+  assert.equal(payload, null);
+  await assert.rejects(readFile(join(f.dir, 'deliveries.json')), { code: 'ENOENT' });
 });
